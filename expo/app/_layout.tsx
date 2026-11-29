@@ -93,6 +93,18 @@ function RootLayoutNav() {
         }}
       />
       <Stack.Screen
+        name="pelikone-pair"
+        options={{
+          headerShown: true,
+        }}
+      />
+      <Stack.Screen
+        name="pelikone-game"
+        options={{
+          headerShown: true,
+        }}
+      />
+      <Stack.Screen
         name="goal-details"
         options={{
           presentation: "modal",

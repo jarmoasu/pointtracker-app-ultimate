@@ -1,8 +1,18 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import createContextHook from '@nkzw/create-context-hook';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
-import { CaptainSignature, Game, GameEvent, Player, Team } from '@/types/game';
+import {
+  CaptainSignature,
+  Game,
+  GameEvent,
+  PelikoneGameInfo,
+  PelikoneSync,
+  Player,
+  Team,
+} from '@/types/game';
+import { createIdempotencyKey, uploadGame, type PelikonePlayerOption } from '@/pelikone/sync';
+import { formatOfficial } from '@/pelikone/gameData';
 
 export type TeamSide = 'home' | 'away';
 
@@ -14,6 +24,7 @@ const STREAM_ID_KEY = 'pointtracker.streamId.v1';
 const DEVICE_NAME_KEY = 'pointtracker.deviceName.v1';
 const PAST_GAMES_KEY = 'pointtracker.pastGames.v1';
 const PAST_GAME_EVENTS_KEY = 'pointtracker.pastGameEvents.v1';
+const SCOREKEEPER_NAME_KEY = 'pointtracker.scorekeeperName.v1';
 const DEFAULT_BACKEND_BASE_URL = 'https://upsi-backend.vinterim.fi';
 
 function parseClockToSeconds(clock: string): number | null {
@@ -42,6 +53,21 @@ export const [GameSetupProvider, useGameSetup] = createContextHook(() => {
   const [isGameEnded, setIsGameEnded] = useState<boolean>(false);
   const [pastGames, setPastGames] = useState<Game[]>([]);
   const [pastGameEvents, setPastGameEvents] = useState<Record<string, GameEvent[]>>({});
+  // Pelikone mode: the game being kept comes from Pelikone. Teams and players
+  // are Pelikone's and can't be edited; only who is present is chosen.
+  const [pelikoneGame, setPelikoneGame] = useState<PelikoneGameInfo | null>(null);
+  const [pelikonePlayerOptions, setPelikonePlayerOptions] = useState<{
+    home: PelikonePlayerOption[];
+    away: PelikonePlayerOption[];
+  }>({ home: [], away: [] });
+  // Which team starts on offence; chosen before the game in Pelikone mode.
+  const [attackStartTeam, setAttackStartTeam] = useState<TeamSide | undefined>(undefined);
+  // Scorekeeper's name for Pelikone's scoresheet; remembered between games.
+  const [scorekeeperName, setScorekeeperNameState] = useState<string>('');
+  const pastGamesRef = useRef<Game[]>([]);
+  const pastGameEventsRef = useRef<Record<string, GameEvent[]>>({});
+  pastGamesRef.current = pastGames;
+  pastGameEventsRef.current = pastGameEvents;
   const hasHalftimeEvent = useMemo<boolean>(
     () => liveEvents.some((event) => event.type === 'halftime'),
     [liveEvents],
@@ -68,6 +94,7 @@ export const [GameSetupProvider, useGameSetup] = createContextHook(() => {
             AsyncStorage.getItem(PAST_GAMES_KEY),
             AsyncStorage.getItem(PAST_GAME_EVENTS_KEY),
           ]);
+        const storedScorekeeperName = await AsyncStorage.getItem(SCOREKEEPER_NAME_KEY);
 
         if (!isMounted) return;
 
@@ -79,6 +106,9 @@ export const [GameSetupProvider, useGameSetup] = createContextHook(() => {
         }
         if (typeof storedStreamId === 'string' && storedStreamId.trim()) {
           setStreamIdState(storedStreamId.trim());
+        }
+        if (typeof storedScorekeeperName === 'string') {
+          setScorekeeperNameState(storedScorekeeperName);
         }
         if (typeof storedDeviceName === 'string' && storedDeviceName.trim()) {
           setDeviceNameState(storedDeviceName.trim());
@@ -151,8 +181,17 @@ export const [GameSetupProvider, useGameSetup] = createContextHook(() => {
     void AsyncStorage.setItem(DEVICE_NAME_KEY, trimmed);
   }, []);
 
+  const setScorekeeperName = useCallback((name: string) => {
+    setScorekeeperNameState(name);
+    void AsyncStorage.setItem(SCOREKEEPER_NAME_KEY, name.trim());
+  }, []);
+
   const addPlayer = useCallback(
-    (side: TeamSide, name: string, number: string) => {
+    (side: TeamSide, name: string, number: string): Player | null => {
+      if (pelikoneGame) {
+        console.log('GameSetup add player refused in Pelikone mode', { side });
+        return null;
+      }
       const newPlayer: Player = {
         id: createId(),
         name,
@@ -169,11 +208,12 @@ export const [GameSetupProvider, useGameSetup] = createContextHook(() => {
       console.log('GameSetup add player', { side, name, number });
       return newPlayer;
     },
-    [],
+    [pelikoneGame],
   );
 
   const updatePlayer = useCallback(
     (side: TeamSide, playerId: string, updates: Partial<Pick<Player, 'name' | 'number'>>) => {
+      if (pelikoneGame) return;
       const updater = (players: Player[]) =>
         players.map((player) =>
           player.id === playerId
@@ -193,10 +233,11 @@ export const [GameSetupProvider, useGameSetup] = createContextHook(() => {
 
       console.log('GameSetup update player', { side, playerId, updates });
     },
-    [],
+    [pelikoneGame],
   );
 
   const removePlayer = useCallback((side: TeamSide, playerId: string) => {
+    if (pelikoneGame) return;
     const updater = (players: Player[]) => players.filter((player) => player.id !== playerId);
 
     if (side === 'home') {
@@ -206,7 +247,7 @@ export const [GameSetupProvider, useGameSetup] = createContextHook(() => {
     }
 
     console.log('GameSetup remove player', { side, playerId });
-  }, []);
+  }, [pelikoneGame]);
 
 
   const homeTeam = useMemo<Team>(
@@ -250,6 +291,8 @@ export const [GameSetupProvider, useGameSetup] = createContextHook(() => {
         type: 'goal',
         teamId: team.id,
         teamName: team.name,
+        scorerId: params.scorer.id,
+        assistId: params.assist?.id,
         scorerNumber: params.scorer.number,
         scorerName: params.scorer.name,
         assistNumber: params.assist?.number,
@@ -480,6 +523,15 @@ export const [GameSetupProvider, useGameSetup] = createContextHook(() => {
       }
 
       const team = params.side === 'home' ? homeTeam : awayTeam;
+      if (pelikoneGame) {
+        const used = liveEvents.filter(
+          (event) => event.type === 'timeout' && event.teamId === team.id,
+        ).length;
+        if (used >= pelikoneGame.timeoutsPerTeam) {
+          console.log('GameSetup timeout limit reached in Pelikone mode', { side: params.side, used });
+          return null;
+        }
+      }
       const newEvent: GameEvent = {
         id: createId(),
         type: 'timeout',
@@ -499,7 +551,15 @@ export const [GameSetupProvider, useGameSetup] = createContextHook(() => {
       console.log('GameSetup start timeout event', { newEvent });
       return newEvent;
     },
-    [activeHalftimeEvent, activeTimeoutEvent, awayTeam, homeTeam, syncBreakToBackend],
+    [
+      activeHalftimeEvent,
+      activeTimeoutEvent,
+      awayTeam,
+      homeTeam,
+      liveEvents,
+      pelikoneGame,
+      syncBreakToBackend,
+    ],
   );
 
   const endTimeoutEvent = useCallback(
@@ -575,6 +635,8 @@ export const [GameSetupProvider, useGameSetup] = createContextHook(() => {
           event.id === eventId
             ? {
                 ...event,
+                scorerId: updates.scorer.id,
+                assistId: updates.assist?.id,
                 scorerNumber: updates.scorer.number,
                 scorerName: updates.scorer.name,
                 assistNumber: updates.assist?.number,
@@ -626,8 +688,58 @@ export const [GameSetupProvider, useGameSetup] = createContextHook(() => {
     setAwayPlayers([]);
     setHomeTeamName('');
     setAwayTeamName('');
+    setPelikoneGame(null);
+    setPelikonePlayerOptions({ home: [], away: [] });
+    setAttackStartTeam(undefined);
     console.log('GameSetup reset roster info');
   }, []);
+
+  const startPelikoneGame = useCallback(
+    (params: {
+      info: PelikoneGameInfo;
+      homeName: string;
+      awayName: string;
+      home: { options: PelikonePlayerOption[]; selectedIds: string[] };
+      away: { options: PelikonePlayerOption[]; selectedIds: string[] };
+      startingOffence: TeamSide | null;
+    }) => {
+      const pick = (side: { options: PelikonePlayerOption[]; selectedIds: string[] }) => {
+        const selected = new Set(side.selectedIds);
+        return side.options
+          .filter((o) => selected.has(o.id))
+          .map(({ selectable: _s, required: _r, ...player }) => player);
+      };
+      setPelikoneGame(params.info);
+      setPelikonePlayerOptions({ home: params.home.options, away: params.away.options });
+      setHomeTeamName(params.homeName);
+      setAwayTeamName(params.awayName);
+      setHomePlayers(pick(params.home));
+      setAwayPlayers(pick(params.away));
+      setAttackStartTeam(params.startingOffence ?? undefined);
+      console.log('GameSetup start Pelikone game', {
+        gameId: params.info.gameId,
+        home: params.home.selectedIds.length,
+        away: params.away.selectedIds.length,
+      });
+    },
+    [],
+  );
+
+  const togglePelikonePlayer = useCallback(
+    (side: TeamSide, playerId: string) => {
+      const option = pelikonePlayerOptions[side].find((o) => o.id === playerId);
+      if (!option || !option.selectable || option.required) return;
+      const setter = side === 'home' ? setHomePlayers : setAwayPlayers;
+      setter((prev) => {
+        if (prev.some((p) => p.id === playerId)) return prev.filter((p) => p.id !== playerId);
+        const { selectable: _s, required: _r, ...player } = option;
+        // Keep Pelikone's order.
+        const order = pelikonePlayerOptions[side].map((o) => o.id);
+        return [...prev, player].sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
+      });
+    },
+    [pelikonePlayerOptions],
+  );
 
   const replaceRosterForSide = useCallback(
     (
@@ -661,6 +773,48 @@ export const [GameSetupProvider, useGameSetup] = createContextHook(() => {
     [],
   );
 
+  const updatePastGame = useCallback((gameId: string, updater: (game: Game) => Game) => {
+    setPastGames((prev) => {
+      const next = prev.map((game) => (game.id === gameId ? updater(game) : game));
+      void AsyncStorage.setItem(PAST_GAMES_KEY, JSON.stringify(next));
+      return next;
+    });
+  }, []);
+
+  const pelikoneUploadsInFlight = useRef<Set<string>>(new Set());
+
+  const runPelikoneUpload = useCallback(
+    async (game: Game, events: GameEvent[], opts: { overwrite?: boolean } = {}) => {
+      if (!game.pelikone || pelikoneUploadsInFlight.current.has(game.id)) return null;
+      pelikoneUploadsInFlight.current.add(game.id);
+      updatePastGame(game.id, (g) =>
+        g.pelikone ? { ...g, pelikone: { ...g.pelikone, status: 'sending', lastError: undefined } } : g,
+      );
+      try {
+        const outcome = await uploadGame(game, events, opts);
+        updatePastGame(game.id, (g) => ({ ...g, pelikone: outcome.sync }));
+        console.log('GameSetup Pelikone upload', {
+          gameId: game.id,
+          status: outcome.sync.status,
+          error: outcome.sync.lastError,
+        });
+        return outcome.sync;
+      } finally {
+        pelikoneUploadsInFlight.current.delete(game.id);
+      }
+    },
+    [updatePastGame],
+  );
+
+  const uploadPastGameToPelikone = useCallback(
+    (gameId: string, opts: { overwrite?: boolean } = {}) => {
+      const game = pastGamesRef.current.find((g) => g.id === gameId);
+      if (!game?.pelikone) return Promise.resolve(null);
+      return runPelikoneUpload(game, pastGameEventsRef.current[gameId] ?? [], opts);
+    },
+    [runPelikoneUpload],
+  );
+
   const endGame = useCallback(() => {
     const now = new Date();
     const date = now.toLocaleDateString();
@@ -676,6 +830,17 @@ export const [GameSetupProvider, useGameSetup] = createContextHook(() => {
       date,
       time,
       pointNumber: liveEvents.filter((event) => event.type === 'goal').length,
+      ...(attackStartTeam ? { attackStartTeam } : {}),
+      ...(pelikoneGame
+        ? {
+            pelikone: {
+              ...pelikoneGame,
+              official: formatOfficial(scorekeeperName),
+              status: 'pending',
+              idempotencyKey: createIdempotencyKey(),
+            } satisfies PelikoneSync,
+          }
+        : {}),
     };
 
     const nextGames = [completedGame, ...pastGames];
@@ -687,8 +852,23 @@ export const [GameSetupProvider, useGameSetup] = createContextHook(() => {
     void AsyncStorage.setItem(PAST_GAMES_KEY, JSON.stringify(nextGames));
     void AsyncStorage.setItem(PAST_GAME_EVENTS_KEY, JSON.stringify(nextEvents));
     console.log('GameSetup end game', { completedGame, events: liveEvents.length });
+    if (completedGame.pelikone) {
+      void runPelikoneUpload(completedGame, [...liveEvents]);
+    }
     return completedGame;
-  }, [awayScore, awayTeam, homeScore, homeTeam, liveEvents, pastGameEvents, pastGames]);
+  }, [
+    attackStartTeam,
+    awayScore,
+    awayTeam,
+    homeScore,
+    homeTeam,
+    liveEvents,
+    pastGameEvents,
+    pastGames,
+    pelikoneGame,
+    runPelikoneUpload,
+    scorekeeperName,
+  ]);
 
   const signPastGame = useCallback(
     (gameId: string, side: TeamSide, params: { name: string; number: string }) => {
@@ -801,5 +981,14 @@ export const [GameSetupProvider, useGameSetup] = createContextHook(() => {
     clearPastGames,
     signPastGame,
     setPastGameAttackStartTeam,
+    pelikoneGame,
+    pelikonePlayerOptions,
+    startPelikoneGame,
+    togglePelikonePlayer,
+    attackStartTeam,
+    setAttackStartTeam,
+    uploadPastGameToPelikone,
+    scorekeeperName,
+    setScorekeeperName,
   };
 });

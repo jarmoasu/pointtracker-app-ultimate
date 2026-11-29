@@ -11,9 +11,10 @@ import {
   KeyboardAvoidingView,
   Keyboard,
 } from 'react-native';
-import { Stack } from 'expo-router';
-import { useHeaderHeight } from '@react-navigation/elements';
-import { Power } from 'lucide-react-native';
+import { Stack, useRouter } from 'expo-router';
+import type { Href } from 'expo-router';
+import { useHeaderHeight } from 'expo-router/react-navigation';
+import { ChevronRight, Power } from 'lucide-react-native';
 
 import Colors from '@/constants/colors';
 import { useSettings } from '@/app/settings-context';
@@ -119,6 +120,8 @@ export default function SettingsScreen() {
   const allGroupsEnabled =
     timeBetweenPointsEnabled && timeoutEnabled && timeoutBetweenPointsEnabled && halftimeEnabled;
 
+  const router = useRouter();
+
   const handleToggleAll = () => {
     const nextEnabled = !allGroupsEnabled;
     setTimeBetweenPointsEnabled(nextEnabled);
@@ -147,6 +150,21 @@ export default function SettingsScreen() {
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
       >
+        <TouchableOpacity
+          style={[styles.groupCard, styles.linkCard]}
+          activeOpacity={0.85}
+          onPress={() => router.push('/pelikone-pair' as Href)}
+          testID="settings-pelikone-link"
+        >
+          <View style={styles.linkCardText}>
+            <Text style={styles.groupTitle}>Pelikone</Text>
+            <Text style={[styles.groupDescription, styles.linkCardDescription]}>
+              Pair Upsi with a Pelikone installation to keep scoresheets for its games.
+            </Text>
+          </View>
+          <ChevronRight size={20} color={Colors.textSecondary} />
+        </TouchableOpacity>
+
         <TouchableOpacity
           style={[styles.toggleAllBtn, allGroupsEnabled && styles.toggleAllBtnActive]}
           activeOpacity={0.85}
@@ -239,6 +257,17 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: Colors.gray200,
     marginBottom: 16,
+  },
+  linkCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  linkCardText: {
+    flex: 1,
+  },
+  linkCardDescription: {
+    marginBottom: 0,
   },
   groupHeader: {
     flexDirection: 'row',

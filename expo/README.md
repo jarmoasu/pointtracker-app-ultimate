@@ -9,6 +9,7 @@ Cross-platform iOS/Android/Web app for setting up a match, tracking points live,
 - **Game setup:** team names, player rosters (manual or CSV import), backend stream configuration
 - **Live scoring:** game clock, +1 scoring per team, goal details (scorer/assist), timeouts, halftime
 - **Live sync:** posts goals and state to [pointtracker-service-ultimate](https://github.com/jarmoasu/pointtracker-service-ultimate) for OBS overlay use
+- **Pelikone mode:** keep the scoresheet of a [Pelikone (Ultiorganizer)](https://github.com/ktolonen/ultiorganizer) game. Pair once in Settings › Pelikone, open the game by scanning its scorekeeping QR code, choose who is present, and the whole scoresheet is uploaded with `PUT /api/v1/games/{id}/game-data` when the game ends. Teams and players come from Pelikone and can't be edited in Upsi. Works alongside stream sync
 - **Game log:** chronological event log with edit/delete, visible during and after the game
 - **History:** local list of past games with stats
 

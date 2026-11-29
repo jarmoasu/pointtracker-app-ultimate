@@ -8,13 +8,23 @@ import {
   TextInput,
   Share,
   Alert,
+  ActivityIndicator,
 } from 'react-native';
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
-import { Clock, Play, Coffee, PenLine, CheckCircle2, Share2 } from 'lucide-react-native';
+import {
+  Clock,
+  Play,
+  Coffee,
+  PenLine,
+  CheckCircle2,
+  Share2,
+  CloudUpload,
+  AlertTriangle,
+} from 'lucide-react-native';
 
 import Colors from '@/constants/colors';
 import { mockGameEvents } from '@/mocks/games';
-import { CaptainSignature, GameEvent } from '@/types/game';
+import { CaptainSignature, GameEvent, PelikoneSync } from '@/types/game';
 import { useGameSetup } from '@/app/game-setup-context';
 import { buildResultShareText } from '@/utils/resultShareText';
 import GameStatistics from '@/components/GameStatistics';
@@ -320,11 +330,95 @@ function GameStartEvent({ event }: { event: GameEvent }) {
   );
 }
 
+function PelikoneSyncCard({
+  sync,
+  onSend,
+  onOverwrite,
+}: {
+  sync: PelikoneSync;
+  onSend: () => void;
+  onOverwrite: () => void;
+}) {
+  const isSending = sync.status === 'sending';
+  const title =
+    sync.status === 'synced'
+      ? 'Sent to Pelikone'
+      : sync.status === 'sending'
+        ? 'Sending to Pelikone…'
+        : sync.status === 'conflict'
+          ? 'Pelikone has a different scoresheet'
+          : sync.status === 'failed'
+            ? 'Not sent to Pelikone'
+            : 'Waiting to be sent to Pelikone';
+
+  return (
+    <View
+      style={[
+        styles.pelikoneCard,
+        sync.status === 'synced' && styles.pelikoneCardOk,
+        (sync.status === 'failed' || sync.status === 'conflict') && styles.pelikoneCardError,
+      ]}
+      testID="pelikone-sync-card"
+    >
+      <View style={styles.pelikoneCardHeader}>
+        {isSending ? (
+          <ActivityIndicator size="small" color={Colors.primary} />
+        ) : sync.status === 'synced' ? (
+          <CheckCircle2 size={18} color={Colors.success} />
+        ) : sync.status === 'failed' || sync.status === 'conflict' ? (
+          <AlertTriangle size={18} color={Colors.danger} />
+        ) : (
+          <CloudUpload size={18} color={Colors.primary} />
+        )}
+        <Text style={styles.pelikoneCardTitle}>{title}</Text>
+      </View>
+      {sync.eventName ? <Text style={styles.pelikoneCardMeta}>{sync.eventName}</Text> : null}
+      {sync.status === 'synced' && sync.syncedAt ? (
+        <Text style={styles.pelikoneCardMeta}>
+          {new Date(sync.syncedAt).toLocaleString([], {
+            day: 'numeric',
+            month: 'numeric',
+            hour: '2-digit',
+            minute: '2-digit',
+          })}
+        </Text>
+      ) : null}
+      {sync.lastError && sync.status !== 'synced' ? (
+        <Text style={styles.pelikoneErrorText}>{sync.lastError}</Text>
+      ) : null}
+      {sync.status === 'conflict' ? (
+        <>
+          <Text style={styles.pelikoneCardMeta}>
+            Someone else has changed this game in Pelikone since it was opened in Upsi. You can
+            replace Pelikone’s scoresheet with Upsi’s. Pelikone keeps the previous version in its
+            scoresheet history.
+          </Text>
+          <TouchableOpacity style={styles.pelikoneBtn} onPress={onOverwrite} testID="pelikone-overwrite">
+            <Text style={styles.pelikoneBtnText}>Replace with Upsi’s scoresheet</Text>
+          </TouchableOpacity>
+        </>
+      ) : sync.status === 'pending' || sync.status === 'failed' ? (
+        <TouchableOpacity style={styles.pelikoneBtn} onPress={onSend} testID="pelikone-send">
+          <Text style={styles.pelikoneBtnText}>
+            {sync.status === 'failed' ? 'Try again' : 'Send now'}
+          </Text>
+        </TouchableOpacity>
+      ) : null}
+    </View>
+  );
+}
+
 export default function PastGameLogScreen() {
   const router = useRouter();
   const { gameId } = useLocalSearchParams<{ gameId?: string }>();
   const selectedGameId = gameId ?? null;
-  const { pastGames, pastGameEvents, signPastGame, setPastGameAttackStartTeam } = useGameSetup();
+  const {
+    pastGames,
+    pastGameEvents,
+    signPastGame,
+    setPastGameAttackStartTeam,
+    uploadPastGameToPelikone,
+  } = useGameSetup();
 
   const game = useMemo(
     () => pastGames.find((item) => item.id === selectedGameId) ?? null,
@@ -339,9 +433,32 @@ export default function PastGameLogScreen() {
   const hasGame = Boolean(game);
   const hasEvents = logEvents.length > 0;
   const [activeTab, setActiveTab] = useState<'stats' | 'log'>('log');
-  const canShareResults = Boolean(
-    game?.homeCaptainSignature && game?.awayCaptainSignature && game?.attackStartTeam,
-  );
+  const pelikoneSync = game?.pelikone;
+  // In Pelikone mode the scoresheet goes to Pelikone, so captains don't sign in Upsi.
+  const canShareResults = pelikoneSync
+    ? true
+    : Boolean(game?.homeCaptainSignature && game?.awayCaptainSignature && game?.attackStartTeam);
+
+  const handlePelikoneSend = useCallback(() => {
+    if (!game) return;
+    void uploadPastGameToPelikone(game.id);
+  }, [game, uploadPastGameToPelikone]);
+
+  const handlePelikoneOverwrite = useCallback(() => {
+    if (!game) return;
+    Alert.alert(
+      "Replace Pelikone's scoresheet?",
+      "Pelikone's current goals, timeouts and players of this game are replaced with Upsi's.",
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Replace',
+          style: 'destructive',
+          onPress: () => void uploadPastGameToPelikone(game.id, { overwrite: true }),
+        },
+      ],
+    );
+  }, [game, uploadPastGameToPelikone]);
 
   const handleShareResults = useCallback(async () => {
     if (!game) return;
@@ -384,6 +501,17 @@ export default function PastGameLogScreen() {
           <>
             <ScoreHeader game={game} />
 
+            {pelikoneSync ? (
+              <>
+                <SectionDivider label="PELIKONE" />
+                <PelikoneSyncCard
+                  sync={pelikoneSync}
+                  onSend={handlePelikoneSend}
+                  onOverwrite={handlePelikoneOverwrite}
+                />
+              </>
+            ) : (
+            <>
             <SectionDivider label="CAPTAIN SIGNATURES" />
             <CaptainSignatureCard
               side="home"
@@ -409,6 +537,8 @@ export default function PastGameLogScreen() {
                 if (game) setPastGameAttackStartTeam(game.id, side);
               }}
             />
+            </>
+            )}
 
             {canShareResults ? (
               <TouchableOpacity
@@ -640,6 +770,56 @@ const styles = StyleSheet.create({
     fontWeight: '700' as const,
     color: Colors.white,
     letterSpacing: 0.4,
+  },
+  pelikoneCard: {
+    backgroundColor: Colors.white,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: Colors.gray200,
+    padding: 14,
+    marginBottom: 12,
+    gap: 6,
+  },
+  pelikoneCardOk: {
+    borderColor: Colors.success,
+    backgroundColor: Colors.successLight,
+  },
+  pelikoneCardError: {
+    borderColor: Colors.danger,
+    backgroundColor: Colors.dangerLight,
+  },
+  pelikoneCardHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  pelikoneCardTitle: {
+    fontSize: 15,
+    fontWeight: '700' as const,
+    color: Colors.dark,
+  },
+  pelikoneCardMeta: {
+    fontSize: 13,
+    color: Colors.textSecondary,
+    lineHeight: 18,
+  },
+  pelikoneErrorText: {
+    fontSize: 13,
+    color: Colors.danger,
+    lineHeight: 18,
+  },
+  pelikoneBtn: {
+    alignSelf: 'flex-start',
+    backgroundColor: Colors.primary,
+    borderRadius: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    marginTop: 4,
+  },
+  pelikoneBtnText: {
+    color: Colors.white,
+    fontSize: 14,
+    fontWeight: '700' as const,
   },
   shareResultsHint: {
     backgroundColor: Colors.gray100,

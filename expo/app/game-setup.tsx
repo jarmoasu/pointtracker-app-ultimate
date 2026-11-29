@@ -14,15 +14,19 @@ import {
   KeyboardAvoidingView,
   Keyboard,
 } from 'react-native';
+import type { ScrollViewInstance } from 'react-native';
 import { Stack, useRouter } from 'expo-router';
 import type { Href } from 'expo-router';
-import { useHeaderHeight } from '@react-navigation/elements';
+import { useHeaderHeight } from 'expo-router/react-navigation';
 import {
   Play,
   UserPlus,
   Upload,
   Pencil,
   X,
+  Check,
+  Lock,
+  QrCode,
 } from 'lucide-react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
@@ -201,12 +205,16 @@ export default function GameSetupScreen() {
     removePlayer,
     resetRoster,
     replaceRosterForSide,
+    pelikoneGame,
+    pelikonePlayerOptions,
+    togglePelikonePlayer,
   } = useGameSetup();
+  const isPelikoneMode = Boolean(pelikoneGame);
   const [activeRosterTab, setActiveRosterTab] = useState<TeamSide>('home');
   const [playerNameInput, setPlayerNameInput] = useState<string>('');
   const [playerNumberInput, setPlayerNumberInput] = useState<string>('');
   const [editingPlayerId, setEditingPlayerId] = useState<string | null>(null);
-  const scrollViewRef = useRef<ScrollView>(null);
+  const scrollViewRef = useRef<ScrollViewInstance>(null);
   const editPlayerCardY = useRef<number>(0);
 
   const [isCsvImportVisible, setIsCsvImportVisible] = useState<boolean>(false);
@@ -363,7 +371,22 @@ export default function GameSetupScreen() {
     resetPlayerForm();
   };
 
+  const handleLeavePelikoneMode = () => {
+    Alert.alert(
+      'Leave Pelikone mode?',
+      'The teams and players from Pelikone are cleared, and nothing is sent to Pelikone for this game.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Leave', style: 'destructive', onPress: () => resetRoster() },
+      ],
+    );
+  };
+
   const handleContinue = () => {
+    if (isPelikoneMode && (homePlayers.length === 0 || awayPlayers.length === 0)) {
+      Alert.alert('No players selected', 'Select the players who are present for both teams.');
+      return;
+    }
     const hasDuplicates =
       findDuplicateJerseyNumbers(homePlayers).size > 0 ||
       findDuplicateJerseyNumbers(awayPlayers).size > 0;
@@ -560,6 +583,39 @@ export default function GameSetupScreen() {
         keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
         automaticallyAdjustKeyboardInsets
       >
+        {isPelikoneMode && pelikoneGame ? (
+          <View style={styles.pelikoneBanner} testID="pelikone-mode-banner">
+            <View style={styles.pelikoneBannerHeader}>
+              <Lock size={16} color={Colors.primaryDark} />
+              <Text style={styles.pelikoneBannerTitle}>Pelikone mode</Text>
+            </View>
+            {pelikoneGame.eventName ? (
+              <Text style={styles.pelikoneBannerMeta}>{pelikoneGame.eventName}</Text>
+            ) : null}
+            <Text style={styles.pelikoneBannerText}>
+              Teams and players come from Pelikone and can’t be edited here, because Pelikone gives
+              every player its own id. Tap a player to mark them absent. The scoresheet is sent to
+              Pelikone when the game ends.
+            </Text>
+            <TouchableOpacity onPress={handleLeavePelikoneMode} testID="pelikone-leave-button">
+              <Text style={styles.pelikoneBannerLink}>Leave Pelikone mode</Text>
+            </TouchableOpacity>
+          </View>
+        ) : (
+          <TouchableOpacity
+            style={styles.pelikoneOpenBtn}
+            activeOpacity={0.85}
+            onPress={() => router.push('/pelikone-game' as Href)}
+            testID="open-pelikone-game-button"
+          >
+            <QrCode size={20} color={Colors.primary} />
+            <View style={styles.pelikoneOpenText}>
+              <Text style={styles.pelikoneOpenTitle}>Keep score for a Pelikone game</Text>
+              <Text style={styles.pelikoneOpenSub}>Scan the game’s scorekeeping QR code</Text>
+            </View>
+          </TouchableOpacity>
+        )}
+
         <Text style={styles.sectionTitle}>Matchup</Text>
         <View style={styles.matchupRow}>
           <View style={styles.matchupTeam}>
@@ -569,6 +625,7 @@ export default function GameSetupScreen() {
                 style={styles.teamInputText}
                 value={homeTeamName}
                 onChangeText={setHomeTeamName}
+                editable={!isPelikoneMode}
                 onFocus={() => setActiveRosterTab('home')}
                 testID="home-team-input"
               />
@@ -582,6 +639,7 @@ export default function GameSetupScreen() {
                 style={styles.teamInputText}
                 value={awayTeamName}
                 onChangeText={setAwayTeamName}
+                editable={!isPelikoneMode}
                 onFocus={() => setActiveRosterTab('away')}
                 testID="away-team-input"
               />
@@ -630,6 +688,48 @@ export default function GameSetupScreen() {
           </TouchableOpacity>
         </View>
 
+        {isPelikoneMode ? (
+          <>
+            {pelikonePlayerOptions[activeRosterTab].length === 0 ? (
+              <Text style={styles.pelikoneEmpty}>Pelikone has no players for this team.</Text>
+            ) : null}
+            {pelikonePlayerOptions[activeRosterTab].map((option) => {
+              const selected = currentPlayers.some((p) => p.id === option.id);
+              const locked = !option.selectable || option.required;
+              return (
+                <TouchableOpacity
+                  key={option.id}
+                  style={[styles.playerRow, !selected && styles.playerRowAbsent]}
+                  onPress={() => togglePelikonePlayer(activeRosterTab, option.id)}
+                  disabled={locked}
+                  activeOpacity={0.7}
+                  testID={`pelikone-player-${option.id}`}
+                >
+                  <View style={styles.playerNumber}>
+                    <Text style={styles.playerNumberText}>{option.number}</Text>
+                  </View>
+                  <View style={styles.pelikonePlayerText}>
+                    <Text style={styles.playerName}>
+                      {option.name}
+                      {option.captain ? ' (C)' : ''}
+                    </Text>
+                    {!option.selectable ? (
+                      <Text style={styles.pelikonePlayerNote}>Not accredited</Text>
+                    ) : option.required ? (
+                      <Text style={styles.pelikonePlayerNote}>On the defence sheet</Text>
+                    ) : null}
+                  </View>
+                  <View style={[styles.pelikoneCheck, selected && styles.pelikoneCheckOn]}>
+                    {selected ? <Check size={16} color={Colors.white} /> : null}
+                  </View>
+                </TouchableOpacity>
+              );
+            })}
+          </>
+        ) : null}
+
+        {!isPelikoneMode ? (
+        <>
         <View
           style={styles.inlinePlayerCard}
           onLayout={(e) => { editPlayerCardY.current = e.nativeEvent.layout.y; }}
@@ -735,6 +835,8 @@ export default function GameSetupScreen() {
           <Upload size={18} color={Colors.textSecondary} />
           <Text style={styles.importText}>IMPORT FROM PELIKONE</Text>
         </TouchableOpacity>
+        </>
+        ) : null}
 
         <View style={styles.bottomSpacer} />
       </ScrollView>
@@ -961,6 +1063,94 @@ export default function GameSetupScreen() {
 }
 
 const styles = StyleSheet.create({
+  pelikoneOpenBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 14,
+    backgroundColor: Colors.primaryFaded,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: Colors.primaryLight,
+    padding: 16,
+    marginBottom: 20,
+  },
+  pelikoneOpenText: {
+    flex: 1,
+  },
+  pelikoneOpenTitle: {
+    fontSize: 15,
+    fontWeight: '700' as const,
+    color: Colors.dark,
+  },
+  pelikoneOpenSub: {
+    fontSize: 13,
+    color: Colors.textSecondary,
+    marginTop: 2,
+  },
+  pelikoneBanner: {
+    backgroundColor: Colors.primaryFaded,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: Colors.primaryLight,
+    padding: 16,
+    marginBottom: 20,
+    gap: 6,
+  },
+  pelikoneBannerHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  pelikoneBannerTitle: {
+    fontSize: 15,
+    fontWeight: '700' as const,
+    color: Colors.primaryDark,
+  },
+  pelikoneBannerMeta: {
+    fontSize: 13,
+    fontWeight: '600' as const,
+    color: Colors.dark,
+  },
+  pelikoneBannerText: {
+    fontSize: 13,
+    color: Colors.darkSecondary,
+    lineHeight: 19,
+  },
+  pelikoneBannerLink: {
+    fontSize: 13,
+    fontWeight: '700' as const,
+    color: Colors.danger,
+    marginTop: 4,
+  },
+  pelikoneEmpty: {
+    fontSize: 14,
+    color: Colors.textSecondary,
+    marginVertical: 12,
+  },
+  playerRowAbsent: {
+    opacity: 0.45,
+  },
+  pelikonePlayerText: {
+    flex: 1,
+  },
+  pelikonePlayerNote: {
+    fontSize: 12,
+    color: Colors.warning,
+    marginTop: 2,
+  },
+  pelikoneCheck: {
+    width: 26,
+    height: 26,
+    borderRadius: 13,
+    borderWidth: 2,
+    borderColor: Colors.gray300,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  pelikoneCheckOn: {
+    backgroundColor: Colors.success,
+    borderColor: Colors.success,
+  },
   container: {
     flex: 1,
     backgroundColor: Colors.background,
