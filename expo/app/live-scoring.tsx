@@ -44,6 +44,7 @@ export default function LiveScoringScreen() {
     hasHalftimeEvent,
     isGameEnded,
     endGame,
+    pelikoneGame,
   } = useGameSetup();
   const {
     timeBetweenPointsEnabled,
@@ -525,10 +526,32 @@ export default function LiveScoringScreen() {
         return;
       }
 
+      if (pelikoneGame) {
+        const used = liveEvents.filter(
+          (event) => event.type === 'timeout' && event.teamId === team.id,
+        ).length;
+        if (used >= pelikoneGame.timeoutsPerTeam) {
+          Alert.alert(
+            'No timeouts left',
+            `${team.name} has used all ${pelikoneGame.timeoutsPerTeam} timeouts allowed in this Pelikone game.`,
+          );
+          return;
+        }
+      }
+
       const roundedTime = getRoundedGameTime();
       setPendingTimeoutStart({ side, currentTime: roundedTime, startElapsedSeconds: elapsedSeconds });
     },
-    [activeTimeoutEvent, awayTeam, elapsedSeconds, endTimeoutEvent, getRoundedGameTime, homeTeam],
+    [
+      activeTimeoutEvent,
+      awayTeam,
+      elapsedSeconds,
+      endTimeoutEvent,
+      getRoundedGameTime,
+      homeTeam,
+      liveEvents,
+      pelikoneGame,
+    ],
   );
 
   const confirmTimeoutStartNow = useCallback(() => {

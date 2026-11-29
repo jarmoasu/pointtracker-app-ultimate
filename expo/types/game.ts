@@ -3,6 +3,11 @@ export interface Player {
   name: string;
   number: string;
   teamId: string;
+  // Set when the player comes from Pelikone: the player's id there. Such a
+  // player can't be edited in Upsi, because Pelikone identifies players by id.
+  pelikoneId?: number;
+  captain?: boolean;
+  spiritCaptain?: boolean;
 }
 
 export interface Team {
@@ -43,6 +48,35 @@ export interface Game {
   // Which team started on offense in the first point. Not derivable from the
   // event log, so it's captured manually alongside the captain signatures.
   attackStartTeam?: 'home' | 'away';
+  // Present when the game was kept for a Pelikone game ("Pelikone mode").
+  pelikone?: PelikoneSync;
+}
+
+// The Pelikone game an Upsi game is kept for, as read from Pelikone's entry
+// context when the game was opened.
+export interface PelikoneGameInfo {
+  root: string;
+  gameId: number;
+  eventName: string | null;
+  homeTeamId: number;
+  awayTeamId: number;
+  // Concurrency token from the entry context; the upload sends it as If-Match.
+  token: string;
+  hideTimes: boolean;
+  timeoutsPerTeam: number;
+  official: string | null;
+  // Players on Pelikone's defence sheet; they must stay on the uploaded roster.
+  retainedPlayerIds: number[];
+}
+
+export type PelikoneSyncStatus = 'pending' | 'sending' | 'synced' | 'failed' | 'conflict';
+
+export interface PelikoneSync extends PelikoneGameInfo {
+  status: PelikoneSyncStatus;
+  // Reused when the same upload is resent, so a retry never saves twice.
+  idempotencyKey: string;
+  lastError?: string;
+  syncedAt?: string;
 }
 
 export type EventType = 'goal' | 'timeout' | 'halftime' | 'game_start' | 'game_end';
@@ -52,6 +86,9 @@ export interface GameEvent {
   type: EventType;
   teamId?: string;
   teamName?: string;
+  // Upsi player ids of the scorer and assist (Player.id).
+  scorerId?: string;
+  assistId?: string;
   scorerNumber?: string;
   scorerName?: string;
   assistNumber?: string;

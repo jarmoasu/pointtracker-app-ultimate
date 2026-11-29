@@ -11,9 +11,10 @@ import {
   KeyboardAvoidingView,
   Keyboard,
 } from 'react-native';
+import type { ScrollViewInstance } from 'react-native';
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
 import { Search, Check, Save, Trash2, Ban, Plus, Timer } from 'lucide-react-native';
-import { useHeaderHeight } from '@react-navigation/elements';
+import { useHeaderHeight } from 'expo-router/react-navigation';
 
 import Colors from '@/constants/colors';
 import { useGameSetup } from '@/app/game-setup-context';
@@ -31,8 +32,18 @@ export default function GoalDetailsScreen() {
     const parsed = Number(startElapsedSeconds);
     return Number.isFinite(parsed) ? parsed : undefined;
   }, [startElapsedSeconds]);
-  const { homeTeam, awayTeam, addGoalEvent, addPlayer, liveEvents, updateGoalEvent, startTimeoutEvent } =
-    useGameSetup();
+  const {
+    homeTeam,
+    awayTeam,
+    addGoalEvent,
+    addPlayer,
+    liveEvents,
+    updateGoalEvent,
+    startTimeoutEvent,
+    pelikoneGame,
+  } = useGameSetup();
+  // Pelikone players have Pelikone ids, so new players can't be added here.
+  const canAddPlayers = !pelikoneGame;
   const [scorerSearch, setScorerSearch] = useState<string>('');
   const [assistSearch, setAssistSearch] = useState<string>('');
   const [selectedScorer, setSelectedScorer] = useState<string | null>(null);
@@ -43,7 +54,7 @@ export default function GoalDetailsScreen() {
   const [newPlayerNumber, setNewPlayerNumber] = useState<string>('');
   const [editMinutes, setEditMinutes] = useState<string>('');
   const [editSeconds, setEditSeconds] = useState<string>('');
-  const scrollViewRef = useRef<ScrollView>(null);
+  const scrollViewRef = useRef<ScrollViewInstance>(null);
   const scorerSectionY = useRef<number>(0);
 
   const editingEvent = useMemo(() => {
@@ -149,6 +160,10 @@ export default function GoalDetailsScreen() {
 
     const createdPlayer = addPlayer(scoringSide, trimmedName, trimmedNumber);
     console.log('GoalDetails add player', { createdPlayer, scoringSide, newPlayerTarget });
+    if (!createdPlayer) {
+      resetNewPlayerForm();
+      return;
+    }
 
     if (newPlayerTarget === 'assist') {
       setSelectedAssist(createdPlayer.id);
@@ -462,7 +477,13 @@ export default function GoalDetailsScreen() {
           ))
         ) : null}
 
-        {!isNewPlayerVisible && trimmedAssistSearch.length > 0 && !hasAssistMatch ? (
+        {!canAddPlayers && trimmedAssistSearch.length > 0 && !hasAssistMatch ? (
+          <Text style={styles.emptyText} testID="assist-not-in-pelikone">
+            No match on Pelikone’s player list. Players can only be added in Pelikone.
+          </Text>
+        ) : null}
+
+        {canAddPlayers && !isNewPlayerVisible && trimmedAssistSearch.length > 0 && !hasAssistMatch ? (
           <TouchableOpacity
             style={styles.addPlayerPrompt}
             onPress={() => openNewPlayerForm('assist', trimmedAssistSearch)}
@@ -610,7 +631,13 @@ export default function GoalDetailsScreen() {
           </View>
         ) : null}
 
-        {!isNewPlayerVisible && trimmedScorerSearch.length > 0 && !hasScorerMatch ? (
+        {!canAddPlayers && trimmedScorerSearch.length > 0 && !hasScorerMatch ? (
+          <Text style={styles.emptyText} testID="scorer-not-in-pelikone">
+            No match on Pelikone’s player list. Players can only be added in Pelikone.
+          </Text>
+        ) : null}
+
+        {canAddPlayers && !isNewPlayerVisible && trimmedScorerSearch.length > 0 && !hasScorerMatch ? (
           <TouchableOpacity
             style={styles.addPlayerPrompt}
             onPress={() => openNewPlayerForm('scorer', trimmedScorerSearch)}
