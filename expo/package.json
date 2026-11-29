@@ -55,6 +55,7 @@
   },
   "license": "MIT",
   "overrides": {
-    "@expo/config-plugins": "~54.0.4"
+    "@expo/config-plugins": "~54.0.4",
+    "postcss": "^8.5.23"
   }
 }
